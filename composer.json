@@ -1,0 +1,62 @@
+{
+    "name": "homeside/laravel-sync-server",
+    "description": "Server side of an offline-first sync protocol for Laravel APIs: idempotent push batches, cursor-paginated deltas with pluggable streams, and optimistic concurrency.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "laravel",
+        "sync",
+        "offline",
+        "cursor",
+        "idempotency",
+        "optimistic-concurrency"
+    ],
+    "homepage": "https://github.com/HomeSideApp/laravel-sync-server",
+    "authors": [
+        {
+            "name": "HomeSide",
+            "homepage": "https://github.com/HomeSideApp"
+        }
+    ],
+    "require": {
+        "php": "^8.3",
+        "illuminate/support": "^12.0|^13.0",
+        "illuminate/database": "^12.0|^13.0",
+        "illuminate/http": "^12.0|^13.0",
+        "illuminate/routing": "^12.0|^13.0",
+        "illuminate/cache": "^12.0|^13.0"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.27",
+        "phpunit/phpunit": "^11.5|^12.0",
+        "orchestra/testbench": "^10.0|^11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "HomeSide\\SyncServer\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "HomeSide\\SyncServer\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "HomeSide\\SyncServer\\SyncServerServiceProvider"
+            ]
+        }
+    },
+    "support": {
+        "issues": "https://github.com/HomeSideApp/laravel-sync-server/issues",
+        "source": "https://github.com/HomeSideApp/laravel-sync-server"
+    },
+    "scripts": {
+        "test": "phpunit",
+        "lint": "pint",
+        "test:lint": "pint --test"
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

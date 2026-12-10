@@ -1,0 +1,320 @@
+# homeside/laravel-sync-server
+
+Server side of an offline-first sync protocol for Laravel APIs: idempotent push
+batches, cursor-paginated deltas with pluggable streams, and optimistic
+concurrency.
+
+A device that worked offline comes back with a queue of writes and a stale copy
+of the world. This package answers both halves: `POST sync/push` re-runs the
+queued writes through the app's own HTTP stack and reports one outcome per
+operation, and `GET sync/changes` returns every row that moved since the last
+opaque cursor. The third piece is optimism: a write based on a version the row
+already left behind gets `409 stale_write` with the live row, so the client can
+merge instead of overwriting somebody else.
+
+It is the server counterpart of
+[`homeside/laravel-outbox`](https://github.com/HomeSideApp/laravel-outbox).
+
+## What this package owns — and what your app owns
+
+| This package | Your app |
+|---|---|
+| The cursor codec (`updated_at` + id, opaque on the wire) | Which models sync, and who may read them |
+| The delta engine: per-stream keyset paging, merge, limit, tombstones | The `SyncStream` classes: bucket, scope, resource |
+| The push engine: re-dispatch, route-name allowlist, outcome mapping | The list of allowed route names |
+| `Idempotency-Key` replay and body fingerprinting | Which routes use the middleware, and in which mode |
+| The `If-Unmodified-Since` / `updated_at` stale check | The route parameter → model / resource / entity map |
+| The conflict resolver contract and registry | Any resolver you actually register (none by default) |
+| Optional `changes` and `push` routes | Prefix, middleware and whether to mount them at all |
+
+The package never authorizes and never validates domain rules on its own: it
+runs your routes. That is on purpose — a batch path that reimplements the direct
+path is how the two drift apart.
+
+## Requirements
+
+- PHP 8.3+
+- Laravel / `illuminate/*` 12 or 13 (`support`, `database`, `http`, `routing`,
+  `cache`)
+
+## Install
+
+```bash
+composer require homeside/laravel-sync-server
+php artisan vendor:publish --tag=sync-config
+```
+
+The service provider is auto-discovered, merges `config/sync.php` and registers
+the `sync-idempotency` and `sync-not-stale` middleware aliases. It registers no
+routes until you ask for them.
+
+## Configuration
+
+`config/sync.php` (trimmed to the keys you will actually touch):
+
+```php
+return [
+    'changes' => [
+        // Stream classes, resolved from the container, in bucket order.
+        'streams' => [
+            App\Sync\ListsStream::class,
+            App\Sync\ListItemsStream::class,
+        ],
+        'limit' => 500,      // page size when the request sends no `limit`
+        'max_limit' => 500,  // ceiling any requested `limit` is clamped to
+    ],
+
+    'push' => [
+        // Route NAMES the batch may reach. Empty = nothing is allowed.
+        'allowed_routes' => [
+            'api.v1.lists.store',
+            'api.v1.lists.update',
+            'api.v1.lists.destroy',
+            'api.v1.lists.items.update',
+        ],
+        'max_operations' => 50,
+    ],
+
+    'not_stale' => [
+        'targets' => [
+            'item' => [
+                'model' => App\Models\ListItem::class,
+                'resource' => App\Http\Resources\ListItemResource::class,
+                'entity' => 'list_item',
+            ],
+        ],
+    ],
+
+    'conflict_resolvers' => [], // entity => SyncConflictResolver class
+
+    'routes' => [
+        'enabled' => false,
+        'prefix' => 'api/v1/sync',
+        'middleware' => ['api'],
+    ],
+
+    'idempotency' => [
+        'ttl' => 86400,
+    ],
+];
+```
+
+> **Warning:** `push.allowed_routes` ships empty, so a push batch rejects every
+> operation with `sync_operation_not_allowed` until you list your write routes by
+> name. That is deliberate: an allowlist that guesses is not an allowlist.
+
+## Streams
+
+One stream per bucket. Extend `EloquentStream` and supply the bucket name, the
+scope and the resource — the base class already does the keyset paging and the
+tombstones:
+
+```php
+use HomeSide\SyncServer\Streams\EloquentStream;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
+
+final class ListItemsStream extends EloquentStream
+{
+    public function __construct()
+    {
+        parent::__construct(
+            ListItem::class,
+            fn (Builder $query) => $query->whereIn('list_id', auth()->user()->visibleListIds()),
+        );
+    }
+
+    public function name(): string
+    {
+        return 'list_items';
+    }
+
+    public function resource($model, Request $request): mixed
+    {
+        return ListItemResource::make($model)->resolve($request);
+    }
+}
+```
+
+`query()` must return rows in ascending `(updated_at, id)` order after the given
+key; `deletedQuery()` returns the tombstones (deleted rows, or just their ids).
+`keyOf()` returns `['t' => 'Y-m-d H:i:s', 'i' => (string) $id]`. The engine asks
+every stream for `limit + 1` rows, merges the pages by that same key, truncates
+and uses the key of the last emitted row as the next cursor.
+
+A model without `SoftDeletes` simply has no tombstones; the feed reports none for
+that bucket.
+
+## The two endpoints
+
+Mount them from the config (`routes.enabled = true`) against
+`GET {prefix}/changes` and `POST {prefix}/push`, or register your own routes
+pointing at `SyncChangesController` and `SyncPushController`.
+
+### `GET sync/changes?since=<cursor>&limit=<n>`
+
+`since` is opaque: only ever send back a cursor this endpoint gave you. Sending
+nothing starts from the beginning of time. An unreadable cursor is a validation
+error:
+
+```json
+{ "errors": { "since": ["The given sync cursor is not valid."] } }
+```
+
+Response (`data` wraps the page):
+
+```json
+{
+  "data": {
+    "cursor": "eyJ0IjoiMjAyNi0wMS0wMiAwMzowNDowNSIsImkiOiI0MiJ9",
+    "has_more": true,
+    "changes": {
+      "lists": [{ "id": "1", "name": "Weekend" }],
+      "list_items": []
+    },
+    "deleted": {
+      "lists": [],
+      "list_items": ["7"]
+    }
+  }
+}
+```
+
+Keep calling with the returned `cursor` while `has_more` is `true`. Every bucket
+appears in both `changes` and `deleted`, even when it is empty, so the client can
+read `changes.lists` without checking for the key first.
+
+### `POST sync/push`
+
+```json
+{
+  "operations": [
+    {
+      "op_id": "6f1c…",
+      "idempotency_key": "9a02…",
+      "method": "PATCH",
+      "path": "/v1/lists/1/items/7",
+      "body": { "checked": true, "updated_at": "2026-01-02 03:04:05" }
+    }
+  ]
+}
+```
+
+Each operation is re-dispatched through the HTTP kernel with the batch's bearer
+token, its own `Idempotency-Key` and the batch's version headers, so the real
+middleware and policies run. `op_id` is echoed verbatim.
+
+```json
+{
+  "data": {
+    "results": [
+      {
+        "op_id": "6f1c…",
+        "status": "applied",
+        "status_code": 200,
+        "body": { "data": { "id": "7" } }
+      }
+    ]
+  }
+}
+```
+
+| `status` | When | What the client should do |
+|---|---|---|
+| `applied` | 2xx | Drop the operation from the outbox |
+| `conflict` | 409 | Merge with the `data` row, then queue the merged write |
+| `rejected` | 400–499 | Fix or drop it; retrying unchanged will fail again |
+| `failed` | 5xx or a throw outside HTTP | Retry later, keeping the operation |
+
+A method + path that does not resolve to an allowlisted route name is answered
+`rejected` with `404` and `{"message": "…", "code": "sync_operation_not_allowed"}`
+**without being dispatched at all**, so it never touches data. A batch larger
+than `push.max_operations` is rejected whole with `422` and an `operations`
+error.
+
+## Idempotent writes
+
+Register the middleware on any write route:
+
+```php
+Route::post('lists', [ListController::class, 'store'])
+    ->middleware(['auth:sanctum', 'sync-idempotency']);
+
+Route::post('lists/{list}/items', [ListItemController::class, 'store'])
+    ->middleware(['auth:sanctum', 'sync-idempotency:optional']);
+```
+
+- `required` (default) answers `422 idempotency_key_required` without the header.
+- `optional` passes the request through untouched when there is no header.
+- A replay with the same key and the same body returns the stored response
+  verbatim, with `Idempotency-TTL`.
+- The same key with a different body is `422 idempotency_key_conflict`: a reused
+  key is never answered with somebody else's response.
+- 5xx responses and `StreamedResponse`s are not stored, so a real failure stays
+  retryable.
+- Responses are cached for `sync.idempotency.ttl` seconds (default one day).
+
+## Optimistic concurrency
+
+```php
+Route::patch('lists/{list}/items/{item}', [ListItemController::class, 'update'])
+    ->middleware(['auth:sanctum', 'sync-idempotency', 'sync-not-stale']);
+```
+
+Put `sync-not-stale` **after** `sync-idempotency`: a replayed write answers with
+its stored response and never reaches the comparison.
+
+The version the client edited from travels in the `If-Unmodified-Since` header or
+in an `updated_at` field (body or query). When the live row is newer:
+
+```json
+{
+  "message": "This record changed after the version this write is based on.",
+  "code": "stale_write",
+  "errors": {},
+  "data": { "id": "7", "checked": false, "updated_at": "2026-01-02 04:00:00" }
+}
+```
+
+A version present but unreadable is `422 validation_failed` with the offending
+source in `errors`. A request with no version at all passes, which is what every
+client sent before this contract existed.
+
+Only route parameters listed in `sync.not_stale.targets` are guarded, and only
+when the caller may write the resolved row. If the model has a policy, the
+policy decides (`update`, or `delete` for DELETE). If it has none, the route's own
+authorization is trusted and the check still runs.
+
+### Resolvers
+
+Registering a resolver lets the app answer the conflict instead of the user:
+
+```php
+'conflict_resolvers' => [
+    'list_item' => App\Sync\Resolvers\ServerWinsResolver::class,
+],
+```
+
+`resolve(SyncConflictContext): SyncConflictResolution` returns one of:
+
+| Answer | Effect |
+|---|---|
+| `reject()` | Keep the `409 stale_write` (the default behaviour) |
+| `accept()` | Apply the incoming write over the live row |
+| `accepted(['checked' => false])` | Apply the incoming write with those keys replaced |
+
+Nothing is registered by default. `LastWriteWinsResolver` ships as an example but
+is **not** registered: silently letting the newest timestamp win means the other
+device's edit disappears without anyone seeing it, so enabling it is a product
+decision.
+
+## Testing
+
+```bash
+composer test        # phpunit
+composer test:lint   # pint --test
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

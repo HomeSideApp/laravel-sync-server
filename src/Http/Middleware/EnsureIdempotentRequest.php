@@ -21,7 +21,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  *
  * La huella del cuerpo detecta el caso peligroso: la misma clave con otro
  * contenido no es un reintento, es un cliente reutilizando la clave, y se
- * responde `422 idempotency_key_conflict` en vez de devolver una respuesta que no
+ * responde `409 idempotency_key_conflict` (configurable) en vez de devolver una
+ * respuesta que no
  * corresponde. Las respuestas 5xx no se guardan: no son un resultado, son un
  * fallo que el cliente debe poder reintentar. Un StreamedResponse tampoco se
  * guarda porque su contenido no es recuperable.
@@ -73,7 +74,7 @@ final class EnsureIdempotentRequest
                         'message' => 'This idempotency key was already used with a different request.',
                         'code' => 'idempotency_key_conflict',
                         'errors' => (object) [],
-                    ], 422);
+                    ], (int) config('sync.idempotency.conflict_status', 409));
                 }
 
                 return response($stored['content'], $stored['status'], $stored['headers'])

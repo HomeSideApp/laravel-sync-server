@@ -53,6 +53,7 @@ final class SyncServerServiceProvider extends ServiceProvider
             $this->app->make(Kernel::class),
             array_values((array) config('sync.push.allowed_routes', [])),
             max(1, (int) config('sync.push.max_operations', PushOperations::DEFAULT_MAX_OPERATIONS)),
+            (int) config('sync.push.rejected_status', 422),
         ));
     }
 

@@ -51,6 +51,7 @@ final class PushOperations
         private readonly Kernel $kernel,
         private readonly array $allowedRoutes = [],
         private readonly int $maxOperations = self::DEFAULT_MAX_OPERATIONS,
+        private readonly int $rejectedStatus = 422,
     ) {}
 
     /**
@@ -111,11 +112,11 @@ final class PushOperations
         } catch (Throwable $exception) {
             report($exception);
 
-            return $this->result($opId, 404, 'rejected', $this->notAllowedBody());
+            return $this->result($opId, $this->rejectedStatus, 'rejected', $this->notAllowedBody());
         }
 
         if (! $this->isAllowedOperation($subRequest)) {
-            return $this->result($opId, 404, 'rejected', $this->notAllowedBody());
+            return $this->result($opId, $this->rejectedStatus, 'rejected', $this->notAllowedBody());
         }
 
         try {
@@ -165,9 +166,14 @@ final class PushOperations
      */
     private function notAllowedBody(): array
     {
+        $message = 'This operation is not allowed through the sync push batch.';
+
         return [
-            'message' => 'This operation is not allowed through the sync push batch.',
+            'message' => $message,
             'code' => 'sync_operation_not_allowed',
+            // `errors.path` es la forma que los clientes ya parsean: el rechazo
+            // apunta a la ruta que no se permitió.
+            'errors' => ['path' => [$message]],
         ];
     }
 

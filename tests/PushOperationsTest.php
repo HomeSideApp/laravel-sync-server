@@ -48,8 +48,10 @@ final class PushOperationsTest extends TestCase
 
         $this->assertSame(1, count($results));
         $this->assertSame('rejected', $results[0]['status']);
-        $this->assertSame(404, $results[0]['status_code']);
+        // 422 por defecto: el lote está bien y lo que no se permite es la operación.
+        $this->assertSame(422, $results[0]['status_code']);
         $this->assertSame('sync_operation_not_allowed', $results[0]['body']['code']);
+        $this->assertSame('path', array_key_first($results[0]['body']['errors']));
         $this->assertSame(0, FakeKernel::$handled);
         $this->assertSame(0, SyncTestController::$unlistedCalls);
     }

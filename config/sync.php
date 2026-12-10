@@ -48,6 +48,13 @@ return [
     'push' => [
         'allowed_routes' => [],
         'max_operations' => 50,
+
+        /*
+         * Código con el que se rechaza una operación cuya ruta no está en la
+         * lista. 422 por defecto: el lote llegó bien y lo que no se permite es
+         * esa operación, así que el cliente puede marcar sólo esa fila.
+         */
+        'rejected_status' => 422,
     ],
 
     /*
@@ -134,6 +141,13 @@ return [
 
     'idempotency' => [
         'ttl' => 86400,
+
+        /*
+         * Código con el que se responde cuando llega la misma clave con otro
+         * contenido. Es un conflicto del cliente, no una validación: 409 por
+         * defecto, y configurable porque hay hosts que ya publicaron 422.
+         */
+        'conflict_status' => 409,
     ],
 
 ];

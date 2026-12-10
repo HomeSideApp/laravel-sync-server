@@ -47,7 +47,8 @@ final class EnsureIdempotentRequestTest extends TestCase
 
         $conflict = $this->withHeader('Idempotency-Key', 'abc-123')->postJson('/idempotent', ['value' => 2]);
 
-        $conflict->assertStatus(422);
+        // 409: la misma clave con otro contenido es un conflicto, no una validación.
+        $conflict->assertStatus(409);
         $this->assertSame('idempotency_key_conflict', $conflict->json('code'));
         $this->assertSame(1, SyncTestController::$calls);
     }

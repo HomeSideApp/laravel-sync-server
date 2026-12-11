@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace HomeSide\SyncServer;
 
 use HomeSide\SyncServer\Contracts\SyncStream;
+use HomeSide\SyncServer\Telemetry\SyncTelemetry;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Construye una página del feed de deltas offline.
@@ -36,8 +38,9 @@ final class SyncChanges
 
     /**
      * @param  iterable<SyncStream>  $streams  Los buckets que forman el feed.
+     * @param  SyncTelemetry|null  $telemetry  La telemetría que registra la página; null no registra nada.
      */
-    public function __construct(iterable $streams)
+    public function __construct(iterable $streams, private readonly ?SyncTelemetry $telemetry = null)
     {
         $streams = is_array($streams) ? $streams : iterator_to_array($streams, false);
 
@@ -64,6 +67,41 @@ final class SyncChanges
      * @throws ValidationException Cuando el cursor no se puede decodificar.
      */
     public function execute(Request $request, ?string $since, int $limit): array
+    {
+        $clientHash = $this->clientHash($request);
+        $startedAt = microtime(true);
+
+        try {
+            $page = $this->page($request, $since, $limit);
+        } catch (ValidationException $exception) {
+            // Se registra antes de re-lanzar: un cursor inválido sigue siendo un
+            // 422 para el cliente, y la telemetría no se lo come.
+            $this->telemetry?->recordPull($clientHash, 0, false, $this->elapsedMs($startedAt), true);
+
+            throw $exception;
+        }
+
+        $this->telemetry?->recordPull(
+            $clientHash,
+            $this->countRows($page['changes']),
+            (bool) $page['has_more'],
+            $this->elapsedMs($startedAt),
+        );
+
+        return $page;
+    }
+
+    /**
+     * Consulta los streams y arma la página.
+     *
+     * @param  Request  $request  La petición entrante, usada para serializar los resources.
+     * @param  string|null  $since  El cursor opaco desde el que continuar, o null para el estado inicial.
+     * @param  int  $limit  El máximo de filas a emitir; se recorta entre 1 y `changes.max_limit`.
+     * @return array{cursor: string, has_more: bool, changes: array<string, array<int, mixed>>, deleted: array<string, array<int, string>>} La página de deltas.
+     *
+     * @throws ValidationException Cuando el cursor no se puede decodificar.
+     */
+    private function page(Request $request, ?string $since, int $limit): array
     {
         $after = null;
 
@@ -150,6 +188,62 @@ final class SyncChanges
             'changes' => $changes,
             'deleted' => $deleted,
         ];
+    }
+
+    /**
+     * El total de filas emitidas en `changes`, sumando todos los buckets.
+     *
+     * @param  array<string, array<int, mixed>>  $changes  Las filas emitidas por bucket.
+     * @return int Cuántas filas se emitieron.
+     */
+    private function countRows(array $changes): int
+    {
+        $rows = 0;
+
+        foreach ($changes as $bucket) {
+            $rows += count($bucket);
+        }
+
+        return $rows;
+    }
+
+    /**
+     * El hash con el que se identifica al llamador en la telemetría.
+     *
+     * Resolver la identidad puede tocar la base (el guard), así que un fallo se
+     * reporta y devuelve null: la telemetría no puede romper el pull. Cuando la
+     * telemetría está apagada ni siquiera se resuelve.
+     *
+     * @param  Request  $request  La petición de la página.
+     * @return string|null sha256 del id del llamador, o null cuando no hay identidad.
+     */
+    private function clientHash(Request $request): ?string
+    {
+        if ($this->telemetry === null || ! $this->telemetry->enabled()) {
+            return null;
+        }
+
+        try {
+            $user = $request->user();
+            $id = $user === null ? null : $user->getAuthIdentifier();
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
+
+        return $id === null ? null : hash('sha256', (string) $id);
+    }
+
+    /**
+     * La duración transcurrida en milisegundos enteros.
+     *
+     * @param  float  $startedAt  El `microtime(true)` del arranque.
+     * @return int Milisegundos enteros.
+     */
+    private function elapsedMs(float $startedAt): int
+    {
+        return max(0, (int) round((microtime(true) - $startedAt) * 1000));
     }
 
     /**

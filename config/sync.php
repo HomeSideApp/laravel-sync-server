@@ -150,4 +150,31 @@ return [
         'conflict_status' => 409,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Telemetría de sincronización
+    |--------------------------------------------------------------------------
+    |
+    | Una fila barata por petición de sync (push o pull), agregada por buckets
+    | en el comando `sync-telemetry`. Apagada por defecto: es observabilidad del
+    | host, no parte del protocolo, y encenderla cuesta una escritura por
+    | petición y una migración.
+    |
+    | Regla que manda sobre todo lo demás: la telemetría NUNCA rompe la
+    | sincronización. Cada escritura está envuelta, así que una tabla ausente o
+    | una base caída se reportan por el canal de excepciones y el push o el pull
+    | siguen respondiendo.
+    |
+    | `ttl_days` es la retención que usa `sync:telemetry:prune` cuando no se le
+    | pasa `--days`. `bucket_minutes` es el ancho con el que se agrupa el
+    | resumen; cambiarlo re-agrupa en lectura, no requiere tocar las filas.
+    |
+    */
+
+    'telemetry' => [
+        'enabled' => false,
+        'ttl_days' => 7,
+        'bucket_minutes' => 5,
+    ],
+
 ];

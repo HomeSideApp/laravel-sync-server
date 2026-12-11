@@ -25,6 +25,7 @@ It is the server counterpart of
 | `Idempotency-Key` replay and body fingerprinting | Which routes use the middleware, and in which mode |
 | The `If-Unmodified-Since` / `updated_at` stale check | The route parameter → model / resource / entity map |
 | The conflict resolver contract and registry | Any resolver you actually register (none by default) |
+| Optional sync telemetry: one row per request, bucketed metrics, two commands | Whether to turn it on |
 | Optional `changes` and `push` routes | Prefix, middleware and whether to mount them at all |
 
 The package never authorizes and never validates domain rules on its own: it
@@ -95,6 +96,12 @@ return [
 
     'idempotency' => [
         'ttl' => 86400,
+    ],
+
+    'telemetry' => [
+        'enabled' => false,      // off by default: it costs one write per request
+        'ttl_days' => 7,         // retention used by sync:telemetry:prune
+        'bucket_minutes' => 5,   // aggregation width of the summary
     ],
 ];
 ```
@@ -307,6 +314,48 @@ Nothing is registered by default. `LastWriteWinsResolver` ships as an example bu
 is **not** registered: silently letting the newest timestamp win means the other
 device's edit disappears without anyone seeing it, so enabling it is a product
 decision.
+
+## Sync telemetry
+
+One cheap row per sync request, aggregated on read. Off by default: turning it
+on costs one insert per push and per pull, plus the `sync_telemetry` table
+(shipped as a migration the provider loads, publishable with
+`vendor:publish --tag=sync-migrations`).
+
+```php
+'telemetry' => [
+    'enabled' => true,
+    'ttl_days' => 7,
+    'bucket_minutes' => 5,
+],
+```
+
+Each row records the bucket start, the direction (`push`/`pull`), a sha256 of the
+caller id (`client_hash`, null for anonymous callers), how many operations were
+pushed and how they ended (`applied`, `rejected`, `failed`, `conflicts`), how
+many rows a pull emitted, the duration and a status (`ok`, `partial`,
+`unavailable` for a push where every operation failed, `validation_error` for a
+rejected cursor).
+
+The rule that outranks everything else: **telemetry never breaks sync**. Every
+write is wrapped, so a missing table or a database error is reported through the
+exception handler and the push or pull still answers.
+
+```bash
+php artisan sync-telemetry                 # last 24 hours, bucket per direction
+php artisan sync-telemetry --hours=6
+php artisan sync:telemetry:prune           # uses telemetry.ttl_days
+php artisan sync:telemetry:prune --days=30
+```
+
+`sync-telemetry` prints one row per bucket and direction — requests, operations,
+outcomes, rows, clients, and two rates — followed by a totals line.
+`conflict_rate` is conflicts over operations. `failure_rate` is rejected +
+failed + validation errors over operations, or over requests for a pull bucket
+(which moves no operations). Both rates are `0.0` when the denominator is zero.
+
+Changing `bucket_minutes` re-aggregates existing rows on read; it does not
+rewrite them.
 
 ## Testing
 

@@ -177,4 +177,53 @@ return [
         'bucket_minutes' => 5,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Replay de operaciones capturadas
+    |--------------------------------------------------------------------------
+    |
+    | `capture` guarda el desenlace de cada operación de un push (verbo, path,
+    | clave de idempotencia, cuerpo, estado y respuesta) en `sync_push_operations`.
+    | Apagado por defecto porque guarda cuerpos de usuario: encenderlo es una
+    | decisión de privacidad del host, no un requisito del protocolo. `max_bytes`
+    | recorta cuerpo y respuesta por bytes; un cuerpo recortado se replaya sin los
+    | bytes que faltan, así que el techo tiene que cubrir los cuerpos que el host
+    | quiera poder repetir.
+    |
+    | `enabled` es el interruptor del `--apply` de `sync:replay`: sin él el comando
+    | sólo muestra lo capturado, porque un replay escribe de verdad. El interruptor
+    | no filtra el preview: leer lo capturado no cambia nada.
+    |
+    | Cada replay deja una fila en `sync_push_replays` (quién, cuándo, con qué
+    | operación nueva y cómo terminó). `ttl_days` es la retención que usa
+    | `sync:replay:prune` cuando no se le pasa `--days`, y purga las dos tablas.
+    |
+    | `authenticator` es la clase que implementa
+    | HomeSide\SyncServer\Contracts\ReplayAuthenticator: el paquete no conoce el
+    | modelo de usuario del host, por eso el host aporta el resolvedor que traduce
+    | un identificador a un usuario. Sin authenticator el replay corre sin
+    | identidad, y eso sólo vale para rutas públicas (el comando lo avisa). Con
+    | authenticator hay que pasar `--as`: el replay corre con ese usuario puesto
+    | en el guard y el comando se niega a despachar sin él, en vez de caer en
+    | silencio a una llamada anónima.
+    |
+    | `guard` es el guard contra el que se autentica el replay; por defecto
+    | `sanctum`, y configurable porque el host puede usar otro. Un replay nunca
+    | deja su identidad en el resto del proceso: el guard vuelve a su usuario
+    | anterior al terminar.
+    |
+    | El paquete no trae UI: el replay es un comando, no una pantalla. Cualquier
+    | vista, panel o botón es trabajo del host.
+    |
+    */
+
+    'replay' => [
+        'capture' => false,
+        'enabled' => false,
+        'ttl_days' => 7,
+        'max_bytes' => 16384,
+        'authenticator' => null,
+        'guard' => 'sanctum',
+    ],
+
 ];

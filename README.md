@@ -26,11 +26,17 @@ It is the server counterpart of
 | The `If-Unmodified-Since` / `updated_at` stale check | The route parameter → model / resource / entity map |
 | The conflict resolver contract and registry | Any resolver you actually register (none by default) |
 | Optional sync telemetry: one row per request, bucketed metrics, two commands | Whether to turn it on |
+| Optional replay: capture per operation, preview/apply and prune commands, audit trail | Whether to capture bodies, and who may apply |
 | Optional `changes` and `push` routes | Prefix, middleware and whether to mount them at all |
 
 The package never authorizes and never validates domain rules on its own: it
 runs your routes. That is on purpose — a batch path that reimplements the direct
 path is how the two drift apart.
+
+It also ships **no user interface**: no Blade views, no Inertia pages, no
+Vue/JS assets, no `resources/` directory, no UI routes and no permission checks.
+Domain classes, config and artisan commands only — a dashboard belongs in your
+app. Replay is a command, never a screen.
 
 ## Requirements
 
@@ -102,6 +108,16 @@ return [
         'enabled' => false,      // off by default: it costs one write per request
         'ttl_days' => 7,         // retention used by sync:telemetry:prune
         'bucket_minutes' => 5,   // aggregation width of the summary
+    ],
+
+    'replay' => [
+        'capture' => false,      // off by default: it stores user bodies
+        'enabled' => false,      // the `--apply` switch: a replay writes for real
+        'ttl_days' => 7,         // retention used by sync:replay:prune
+        'max_bytes' => 16384,    // byte cap for stored bodies and responses
+        // Your host resolves `--as` to a user: the package never assumes your model.
+        'authenticator' => null, // class implementing Contracts\ReplayAuthenticator
+        'guard' => 'sanctum',    // guard the replay authenticates against
     ],
 ];
 ```
@@ -356,6 +372,76 @@ failed + validation errors over operations, or over requests for a pull bucket
 
 Changing `bucket_minutes` re-aggregates existing rows on read; it does not
 rewrite them.
+
+## Replay captured operations
+
+Replaying is for the case a batch answered and the write still has to happen
+again later: a poison operation that failed on another device, a bad deploy that
+rejected a whole class of writes, a support request to repeat one operation with
+a fresh identity.
+
+**Capture** is a per-operation record of the push (off by default, because it
+stores user bodies):
+
+```php
+'replay' => [
+    'capture' => true,       // record every pushed operation's outcome
+    'enabled' => false,      // allow sync:replay --apply
+    'ttl_days' => 7,
+    'max_bytes' => 16384,    // bodies and responses are cut at this byte cap
+    'authenticator' => App\Support\ReplayActorResolver::class, // implements Contracts\ReplayAuthenticator
+    'guard' => 'sanctum',    // the guard the replay authenticates against
+],
+```
+
+Each operation of a batch gets one row in `sync_push_operations`: its `op_id`,
+the batch uuid, method, path, `Idempotency-Key`, the body, the outcome
+(`status`/`status_code`/`response`), a sha256 of the caller id and the moment.
+Body and response are truncated at `max_bytes`; a body cut short is replayed
+without the missing bytes, so keep the cap above the largest body you want to be
+able to repeat. Capture **never breaks a push**: a missing table or a database
+error is reported through the exception handler and the batch still answers.
+
+**Preview** is read-only and needs no switch:
+
+```bash
+php artisan sync:replay 6f1c…            # the captured operation and its outcome
+```
+
+`--apply` re-dispatches it through the same push engine with a brand-new `op_id`
+and `Idempotency-Key` and the original method, path and body. It requires
+`replay.enabled`, because it writes for real:
+
+```bash
+php artisan sync:replay 6f1c… --apply --actor=ops@example.com
+```
+
+A replay does **not** bypass the push rules: the route-name allowlist, the
+middleware stack and the policies still apply. To replay a protected write you
+must say who it runs as, because a console has no device token:
+
+```bash
+php artisan sync:replay 6f1c… --apply --as=ana@example.com
+```
+
+`--as` is resolved by the authenticator your host registers (the package never
+assumes your user model); the resolved user is put on `replay.guard` for the
+duration of the dispatch and the previous identity is restored afterwards. With
+an authenticator configured, `--apply` without `--as` refuses and exits non-zero
+rather than dispatching anonymously. Without one, the replay runs unauthenticated
+(the command warns) and the result reports `authenticated: false`, which is only
+useful for public routes. Each replay writes one row to `sync_push_replays`
+(source op id, new op id, actor, outcome, response, moment). An audit write
+failure is reported and the replay's outcome is still returned.
+
+```bash
+php artisan sync:replay:prune            # uses replay.ttl_days, both tables
+php artisan sync:replay:prune --days=30
+```
+
+`sync:replay:prune` prunes `sync_push_operations` and `sync_push_replays`
+together and prints both counts. Both tables ship as migrations the provider
+loads and publishes with `vendor:publish --tag=sync-migrations`.
 
 ## Testing
 

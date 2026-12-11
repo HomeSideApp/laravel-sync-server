@@ -17,6 +17,13 @@ final class SyncTestController
 
     public static int $unlistedCalls = 0;
 
+    /**
+     * El id del usuario que la ruta protegida vio en cada llamada.
+     *
+     * @var array<int, mixed>
+     */
+    public static array $protectedCalls = [];
+
     public function applied(Request $request): JsonResponse
     {
         self::$calls++;
@@ -55,9 +62,37 @@ final class SyncTestController
         return response()->json(['reached' => true]);
     }
 
+    /**
+     * Una escritura que sólo responde con un usuario autenticado: es la ruta
+     * contra la que se prueba que un replay puede correr con identidad.
+     */
+    public function protectedWrite(Request $request): JsonResponse
+    {
+        $id = $request->user()?->getAuthIdentifier();
+
+        self::$protectedCalls[] = $id;
+
+        return response()->json(['user' => $id], 201);
+    }
+
+    /**
+     * Eco completo de la sub-petición: lo que un replay tiene que conservar del
+     * original (verbo, path, cuerpo) y lo que tiene que renovar (la clave).
+     */
+    public function inspect(Request $request): JsonResponse
+    {
+        return response()->json([
+            'method' => $request->getMethod(),
+            'path' => $request->path(),
+            'idempotency_key' => $request->header('Idempotency-Key'),
+            'body' => $request->all(),
+        ]);
+    }
+
     public static function reset(): void
     {
         self::$calls = 0;
         self::$unlistedCalls = 0;
+        self::$protectedCalls = [];
     }
 }

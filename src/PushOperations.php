@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace HomeSide\SyncServer;
 
+use HomeSide\SyncServer\Replay\PushOperationRecorder;
 use HomeSide\SyncServer\Telemetry\SyncTelemetry;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Route as RouteRegistrar;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
@@ -49,6 +51,7 @@ final class PushOperations
      * @param  int  $maxOperations  El techo de operaciones por lote.
      * @param  int  $rejectedStatus  El código con el que se rechaza una operación no permitida.
      * @param  SyncTelemetry|null  $telemetry  La telemetría que registra el lote; null no registra nada.
+     * @param  PushOperationRecorder|null  $recorder  El capturador del desenlace de cada operación; null no captura nada.
      */
     public function __construct(
         private readonly Kernel $kernel,
@@ -56,6 +59,7 @@ final class PushOperations
         private readonly int $maxOperations = self::DEFAULT_MAX_OPERATIONS,
         private readonly int $rejectedStatus = 422,
         private readonly ?SyncTelemetry $telemetry = null,
+        private readonly ?PushOperationRecorder $recorder = null,
     ) {}
 
     /**
@@ -109,6 +113,10 @@ final class PushOperations
             $this->elapsedMs($startedAt),
         );
 
+        // Capturar el desenlace es lo que hace posible un replay posterior; el
+        // uuid identifica al lote y viaja en todas sus filas.
+        $this->recorder?->recordBatch((string) Str::uuid(), $clientHash, $operations, $results);
+
         return $results;
     }
 
@@ -133,18 +141,18 @@ final class PushOperations
     }
 
     /**
-     * El hash con el que se identifica al llamador en la telemetría.
+     * El hash con el que se identifica al llamador en la telemetría y en la captura.
      *
      * Resolver la identidad puede tocar la base (el guard), así que un fallo se
-     * reporta y devuelve null: la telemetría no puede romper el lote. Cuando la
-     * telemetría está apagada ni siquiera se resuelve.
+     * reporta y devuelve null: ni la telemetría ni la captura pueden romper el
+     * lote. Cuando las dos están apagadas ni siquiera se resuelve.
      *
      * @param  Request  $request  La petición del lote.
      * @return string|null sha256 del id del llamador, o null cuando no hay identidad.
      */
     private function clientHash(Request $request): ?string
     {
-        if ($this->telemetry === null || ! $this->telemetry->enabled()) {
+        if (! $this->capturesIdentity()) {
             return null;
         }
 
@@ -158,6 +166,15 @@ final class PushOperations
         }
 
         return $id === null ? null : hash('sha256', (string) $id);
+    }
+
+    /**
+     * Si alguna de las dos salidas del lote necesita la identidad del llamador.
+     */
+    private function capturesIdentity(): bool
+    {
+        return ($this->telemetry !== null && $this->telemetry->enabled())
+            || ($this->recorder !== null && $this->recorder->enabled());
     }
 
     /**

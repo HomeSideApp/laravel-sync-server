@@ -53,7 +53,13 @@ abstract class TestCase extends Testbench
             $router->post('rejected', [Fixtures\SyncTestController::class, 'rejected'])->name('sync.tests.rejected');
             $router->match(['POST', 'DELETE'], 'failed', [Fixtures\SyncTestController::class, 'failed'])->name('sync.tests.failed');
             $router->post('echo', [Fixtures\SyncTestController::class, 'echo'])->name('sync.tests.echo');
+            $router->match(['POST', 'PUT', 'PATCH'], 'inspect', [Fixtures\SyncTestController::class, 'inspect'])->name('sync.tests.inspect');
             $router->post('unlisted', [Fixtures\SyncTestController::class, 'unlisted'])->name('sync.tests.unlisted');
+            // Ruta protegida: el replay sólo la alcanza con una identidad puesta
+            // en el guard configurado.
+            $router->post('protected', [Fixtures\SyncTestController::class, 'protectedWrite'])
+                ->middleware(Fixtures\RequireAuthenticatedUser::class)
+                ->name('sync.tests.protected');
         });
     }
 }

@@ -23,6 +23,9 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('api/v1/sync', config('sync.routes.prefix'));
         $this->assertSame(['api'], config('sync.routes.middleware'));
         $this->assertSame(86400, config('sync.idempotency.ttl'));
+        $this->assertFalse(config('sync.telemetry.enabled'));
+        $this->assertSame(7, config('sync.telemetry.ttl_days'));
+        $this->assertSame(5, config('sync.telemetry.bucket_minutes'));
     }
 
     public function test_it_registers_the_middleware_aliases(): void

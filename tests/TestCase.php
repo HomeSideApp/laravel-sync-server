@@ -36,6 +36,13 @@ abstract class TestCase extends Testbench
             $table->timestamps();
             $table->softDeletes();
         });
+
+        // Las migraciones del paquete se corren acá porque Testbench no ejecuta
+        // las que el provider carga con `loadMigrationsFrom`. Se recorren todas
+        // para que una tabla nueva no obligue a tocar este archivo.
+        foreach (glob(__DIR__.'/../database/migrations/*.php') ?: [] as $migration) {
+            (require $migration)->up();
+        }
     }
 
     protected function defineRoutes($router): void

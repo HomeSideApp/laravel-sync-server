@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace HomeSide\SyncServer;
 
+use HomeSide\SyncServer\Telemetry\SyncTelemetry;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -46,12 +47,15 @@ final class PushOperations
      * @param  Kernel  $kernel  El kernel que re-ejecuta cada operación.
      * @param  array<int, string>  $allowedRoutes  Los nombres de ruta que el lote puede alcanzar.
      * @param  int  $maxOperations  El techo de operaciones por lote.
+     * @param  int  $rejectedStatus  El código con el que se rechaza una operación no permitida.
+     * @param  SyncTelemetry|null  $telemetry  La telemetría que registra el lote; null no registra nada.
      */
     public function __construct(
         private readonly Kernel $kernel,
         private readonly array $allowedRoutes = [],
         private readonly int $maxOperations = self::DEFAULT_MAX_OPERATIONS,
         private readonly int $rejectedStatus = 422,
+        private readonly ?SyncTelemetry $telemetry = null,
     ) {}
 
     /**
@@ -72,6 +76,11 @@ final class PushOperations
         }
 
         $token = $request->bearerToken();
+        // La identidad se captura antes de despachar: una sub-petición reemplaza
+        // el binding `request` y el usuario resuelto, así que después del lote
+        // ya no es el llamador del lote.
+        $clientHash = $this->clientHash($request);
+        $startedAt = microtime(true);
         $results = [];
 
         try {
@@ -90,7 +99,76 @@ final class PushOperations
             }
         }
 
+        $this->telemetry?->recordPush(
+            $clientHash,
+            count($results),
+            $this->countStatus($results, 'applied'),
+            $this->countStatus($results, 'rejected'),
+            $this->countStatus($results, 'failed'),
+            $this->countStatus($results, 'conflict'),
+            $this->elapsedMs($startedAt),
+        );
+
         return $results;
+    }
+
+    /**
+     * Cuenta los resultados que terminaron con un estado del vocabulario del lote.
+     *
+     * @param  array<int, array{op_id: string, status: string, status_code: int, body: mixed}>  $results  Los resultados del lote.
+     * @param  string  $status  El estado a contar.
+     * @return int Cuántas operaciones terminaron así.
+     */
+    private function countStatus(array $results, string $status): int
+    {
+        $count = 0;
+
+        foreach ($results as $result) {
+            if (($result['status'] ?? null) === $status) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * El hash con el que se identifica al llamador en la telemetría.
+     *
+     * Resolver la identidad puede tocar la base (el guard), así que un fallo se
+     * reporta y devuelve null: la telemetría no puede romper el lote. Cuando la
+     * telemetría está apagada ni siquiera se resuelve.
+     *
+     * @param  Request  $request  La petición del lote.
+     * @return string|null sha256 del id del llamador, o null cuando no hay identidad.
+     */
+    private function clientHash(Request $request): ?string
+    {
+        if ($this->telemetry === null || ! $this->telemetry->enabled()) {
+            return null;
+        }
+
+        try {
+            $user = $request->user();
+            $id = $user === null ? null : $user->getAuthIdentifier();
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
+
+        return $id === null ? null : hash('sha256', (string) $id);
+    }
+
+    /**
+     * La duración transcurrida en milisegundos enteros.
+     *
+     * @param  float  $startedAt  El `microtime(true)` del arranque.
+     * @return int Milisegundos enteros.
+     */
+    private function elapsedMs(float $startedAt): int
+    {
+        return max(0, (int) round((microtime(true) - $startedAt) * 1000));
     }
 
     /**
